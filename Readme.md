@@ -6,6 +6,8 @@ A tiny macOS menu bar task list that nags you about pending tasks after 6 PM, so
  
 - Menu bar icon (checklist) with a pending-task count, visible on every desktop/Space
 - Click to add, complete, delete, and clear tasks
+- Subtasks: click **+** on a task to add one, and the chevron to expand or collapse. Progress shows as `2/3`
+- Checking a task checks all its subtasks, and checking the last subtask completes the task
 - Count turns **red** after 6 PM while tasks are pending
 - After 6 PM:
   - Notification every 15 minutes while tasks are pending
@@ -70,3 +72,4 @@ Delete this file to reset all tasks.
 ## Uninstall
  
 Quit from the menu bar popover, delete `MenuTasks.app`, and remove the data folder above.
+ 
