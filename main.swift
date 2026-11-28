@@ -4,11 +4,30 @@ import UserNotifications
 
 // MARK: - Model & storage
 
+struct SubTask: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var done = false
+}
+
 struct TaskItem: Identifiable, Codable {
     var id = UUID()
     var title: String
     var done = false
     var created = Date()
+    var subtasks: [SubTask] = []
+
+    init(title: String) { self.title = title }
+
+    // Backward compatible with tasks saved before subtasks existed
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decode(String.self, forKey: .title)
+        done = try c.decodeIfPresent(Bool.self, forKey: .done) ?? false
+        created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
+        subtasks = try c.decodeIfPresent([SubTask].self, forKey: .subtasks) ?? []
+    }
 }
 
 final class Store: ObservableObject {
@@ -41,6 +60,9 @@ final class Store: ObservableObject {
 struct TaskView: View {
     @ObservedObject var store: Store
     @State private var text = ""
+    @State private var expanded: Set<UUID> = []
+    @State private var addingTo: UUID? = nil
+    @State private var subText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -52,23 +74,11 @@ struct TaskView: View {
                 Text("Nothing pending 🎉").foregroundStyle(.secondary)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(store.tasks) { t in
-                        HStack {
-                            Button { toggle(t) } label: {
-                                Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
-                            }.buttonStyle(.plain)
-                            Text(t.title)
-                                .strikethrough(t.done)
-                                .foregroundStyle(t.done ? .secondary : .primary)
-                            Spacer()
-                            Button { store.tasks.removeAll { $0.id == t.id } } label: {
-                                Image(systemName: "trash")
-                            }.buttonStyle(.plain).foregroundStyle(.secondary)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(store.tasks) { t in taskRow(t) }
                 }
-            }.frame(maxHeight: 300)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 360)
             Divider()
             HStack {
                 Button("Clear completed") { store.tasks.removeAll { $0.done } }
@@ -77,7 +87,66 @@ struct TaskView: View {
             }
         }
         .padding()
-        .frame(width: 320)
+        .frame(width: 340)
+    }
+
+    @ViewBuilder
+    func taskRow(_ t: TaskItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button { toggle(t.id) } label: {
+                    Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
+                }.buttonStyle(.plain)
+                Text(t.title)
+                    .strikethrough(t.done)
+                    .foregroundStyle(t.done ? .secondary : .primary)
+                if !t.subtasks.isEmpty {
+                    Text("\(t.subtasks.filter { $0.done }.count)/\(t.subtasks.count)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    expanded.insert(t.id)
+                    addingTo = (addingTo == t.id) ? nil : t.id
+                    subText = ""
+                } label: { Image(systemName: "plus") }
+                    .buttonStyle(.plain).help("Add subtask")
+                if !t.subtasks.isEmpty {
+                    Button {
+                        if expanded.contains(t.id) { expanded.remove(t.id) } else { expanded.insert(t.id) }
+                    } label: {
+                        Image(systemName: expanded.contains(t.id) ? "chevron.up" : "chevron.down")
+                    }.buttonStyle(.plain)
+                }
+                Button { store.tasks.removeAll { $0.id == t.id } } label: {
+                    Image(systemName: "trash")
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            if expanded.contains(t.id) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(t.subtasks) { s in
+                        HStack {
+                            Button { toggleSub(t.id, s.id) } label: {
+                                Image(systemName: s.done ? "checkmark.square.fill" : "square")
+                            }.buttonStyle(.plain)
+                            Text(s.title)
+                                .strikethrough(s.done)
+                                .foregroundStyle(s.done ? .secondary : .primary)
+                                .font(.callout)
+                            Spacer()
+                            Button { deleteSub(t.id, s.id) } label: {
+                                Image(systemName: "xmark")
+                            }.buttonStyle(.plain).foregroundStyle(.secondary)
+                        }
+                    }
+                    if addingTo == t.id {
+                        TextField("Add subtask…", text: $subText)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { addSub(t.id) }
+                    }
+                }.padding(.leading, 24)
+            }
+        }
     }
 
     func add() {
@@ -87,8 +156,37 @@ struct TaskView: View {
         text = ""
     }
 
-    func toggle(_ t: TaskItem) {
-        if let i = store.tasks.firstIndex(where: { $0.id == t.id }) { store.tasks[i].done.toggle() }
+    func idx(_ id: UUID) -> Int? { store.tasks.firstIndex { $0.id == id } }
+
+    // Completing a task completes all its subtasks (and vice versa)
+    func toggle(_ id: UUID) {
+        guard let i = idx(id) else { return }
+        let newValue = !store.tasks[i].done
+        store.tasks[i].done = newValue
+        for j in store.tasks[i].subtasks.indices { store.tasks[i].subtasks[j].done = newValue }
+    }
+
+    // Task auto-completes when its last subtask is checked
+    func toggleSub(_ id: UUID, _ sid: UUID) {
+        guard let i = idx(id), let j = store.tasks[i].subtasks.firstIndex(where: { $0.id == sid }) else { return }
+        store.tasks[i].subtasks[j].done.toggle()
+        store.tasks[i].done = store.tasks[i].subtasks.allSatisfy { $0.done }
+    }
+
+    func deleteSub(_ id: UUID, _ sid: UUID) {
+        guard let i = idx(id) else { return }
+        store.tasks[i].subtasks.removeAll { $0.id == sid }
+        if !store.tasks[i].subtasks.isEmpty {
+            store.tasks[i].done = store.tasks[i].subtasks.allSatisfy { $0.done }
+        }
+    }
+
+    func addSub(_ id: UUID) {
+        let s = subText.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, let i = idx(id) else { return }
+        store.tasks[i].subtasks.append(SubTask(title: s))
+        store.tasks[i].done = false
+        subText = ""
     }
 }
 
