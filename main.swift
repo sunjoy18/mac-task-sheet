@@ -30,28 +30,76 @@ struct TaskItem: Identifiable, Codable {
     }
 }
 
+struct HistoryItem: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var created = Date()
+    var clearedAt = Date()
+    var subtasks: [SubTask] = []
+}
+
 final class Store: ObservableObject {
+    static let historyRetentionDays = 30
+
     @Published var tasks: [TaskItem] = [] {
-        didSet { save(); onChange?() }
+        didSet { saveTasks(); onChange?() }
+    }
+    @Published var history: [HistoryItem] = [] {
+        didSet { saveHistory() }
     }
     var onChange: (() -> Void)?
     private let url: URL
+    private let historyURL: URL
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MenuTasks")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         url = dir.appendingPathComponent("tasks.json")
+        historyURL = dir.appendingPathComponent("history.json")
         if let d = try? Data(contentsOf: url),
            let t = try? JSONDecoder().decode([TaskItem].self, from: d) {
             tasks = t
         }
+        if let d = try? Data(contentsOf: historyURL),
+           let h = try? JSONDecoder().decode([HistoryItem].self, from: d) {
+            history = h
+        }
+        pruneHistory()
     }
 
     var pending: [TaskItem] { tasks.filter { !$0.done } }
+    var recentHistory: [HistoryItem] {
+        history.sorted { $0.clearedAt > $1.clearedAt }
+    }
 
-    private func save() {
+    /// Checked tasks leave the list and are kept in history for 30 days.
+    func clearCompleted() {
+        let now = Date()
+        let archived = tasks.filter(\.done).map {
+            HistoryItem(title: $0.title, created: $0.created, clearedAt: now, subtasks: $0.subtasks)
+        }
+        guard !archived.isEmpty else { return }
+        history.append(contentsOf: archived)
+        tasks.removeAll { $0.done }
+        pruneHistory()
+    }
+
+    /// Drops history older than 30 days. Safe to call on launch and while the app stays open.
+    func pruneHistory() {
+        let cutoff = Calendar.current.date(
+            byAdding: .day, value: -Self.historyRetentionDays, to: Date()
+        ) ?? .distantPast
+        let kept = history.filter { $0.clearedAt >= cutoff }
+        if kept.count != history.count { history = kept }
+    }
+
+    private func saveTasks() {
         if let d = try? JSONEncoder().encode(tasks) { try? d.write(to: url, options: .atomic) }
+    }
+
+    private func saveHistory() {
+        if let d = try? JSONEncoder().encode(history) { try? d.write(to: historyURL, options: .atomic) }
     }
 }
 
@@ -63,8 +111,19 @@ struct TaskView: View {
     @State private var expanded: Set<UUID> = []
     @State private var addingTo: UUID? = nil
     @State private var subText = ""
+    @State private var showHistory = false
 
     var body: some View {
+        Group {
+            if showHistory {
+                HistoryView(store: store) { showHistory = false }
+            } else {
+                taskList
+            }
+        }
+    }
+
+    var taskList: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 TextField("Add a task…", text: $text).onSubmit(add)
@@ -81,8 +140,9 @@ struct TaskView: View {
             }.frame(maxHeight: 360)
             Divider()
             HStack {
-                Button("Clear completed") { store.tasks.removeAll { $0.done } }
+                Button("Clear completed") { store.clearCompleted() }
                 Spacer()
+                Button("History") { showHistory = true }
                 Button("Quit") { NSApp.terminate(nil) }
             }
         }
@@ -190,6 +250,62 @@ struct TaskView: View {
     }
 }
 
+struct HistoryView: View {
+    @ObservedObject var store: Store
+    var onBack: () -> Void
+
+    private static let clearedFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("d MMM, h:mm a")
+        return f
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                    Text("Tasks")
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("History").font(.headline)
+            }
+            if store.recentHistory.isEmpty {
+                Text("Nothing cleared in the last \(Store.historyRetentionDays) days")
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(store.recentHistory) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                            Text(Self.clearedFormatter.string(from: item.clearedAt))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if !item.subtasks.isEmpty {
+                                ForEach(item.subtasks) { s in
+                                    Text(s.title)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.leading, 8)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 360)
+            Text("Kept for \(Store.historyRetentionDays) days")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(width: 340)
+        .onAppear { store.pruneHistory() }
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -216,6 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.refresh()
+            self.store.pruneHistory()
             let m = Calendar.current.component(.minute, from: Date())
             if self.isLate, !self.store.pending.isEmpty, m % 15 == 0 { self.notify("Reminder") }
         }
