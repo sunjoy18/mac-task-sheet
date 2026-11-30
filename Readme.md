@@ -6,6 +6,8 @@ A tiny macOS menu bar task list that nags you about pending tasks after 6 PM, so
  
 - Menu bar icon (checklist) with a pending-task count, visible on every desktop/Space
 - Click to add, complete, delete, and clear tasks
+- Checked tasks stay in the list until **Clear completed**, which moves them to History
+- **History** (button at the bottom) opens a separate page of cleared tasks, kept for 30 days
 - Subtasks: click **+** on a task to add one, and the chevron to expand or collapse. Progress shows as `2/3`
 - Checking a task checks all its subtasks, and checking the last subtask completes the task
 - Count turns **red** after 6 PM while tasks are pending
@@ -49,6 +51,7 @@ In `main.swift`:
 |---|---|---|
 | `lateHour` | `18` | Hour (24h) after which reminders start |
 | Nag interval | every 15 min | The `m % 15 == 0` check in the timer |
+| `historyRetentionDays` | `30` | How long cleared tasks stay in History |
  
 Rebuild with `./build.sh` after changing anything.
  
@@ -60,9 +63,10 @@ Set `lateHour` to `0`, rebuild, add a task, then lock with Ctrl+Cmd+Q. You shoul
  
 ```
 ~/Library/Application Support/MenuTasks/tasks.json
+~/Library/Application Support/MenuTasks/history.json
 ```
- 
-Delete this file to reset all tasks.
+
+Delete these files to reset tasks and history. Entries older than 30 days are removed when the app starts, and while it stays open.
  
 ## Troubleshooting
  
